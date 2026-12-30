@@ -47,8 +47,11 @@ def find_chapter_id(session, manga_id, chapter_number):
     res = session.get(url)
     soup = BeautifulSoup(res.text, 'html.parser')
     
+    # Exact match on the chapter-number cell (like get_chapter_url). A substring match on the whole row
+    # matched chapter 8's row for chapter "1" (its ID or date contains a 1) and overwrote the wrong chapter.
     for row in soup.select('table.table tbody tr'):
-        if str(chapter_number) in row.get_text():
+        ch_div = row.select_one('td div.font-mono')
+        if ch_div and str(float(chapter_number)).rstrip('0').rstrip('.') == ch_div.get_text().strip():
             edit_link = row.find('a', title='Edit')
             if edit_link and edit_link.has_attr('href'):
                 return int(edit_link['href'].split('/')[-1])
