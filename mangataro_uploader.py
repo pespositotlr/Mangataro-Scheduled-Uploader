@@ -77,6 +77,54 @@ def natural_sort_key(s):
 # --- Upload verification helpers ---
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'}
 
+# The site cuts the connection on uploads over about 100 MB.
+MAX_UPLOAD_BYTES = 99_000_000
+
+def shrink_zip(zip_path, limit=MAX_UPLOAD_BYTES):
+    """
+    Return zip_path as is if it is under the limit. Otherwise write a temporary
+    copy whose biggest pages (normally the wide color cover) are scaled down,
+    just enough to fit, and return that path. The original is never changed.
+    """
+    size = os.path.getsize(zip_path)
+    if size <= limit:
+        return zip_path
+    import io
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+    print(f"ZIP is {size/1e6:.1f} MB (limit {limit/1e6:.0f} MB). Making a smaller copy for this site...")
+    excess = size - limit
+    smaller = {}
+    with zipfile.ZipFile(zip_path) as zf:
+        pages = [i for i in zf.infolist()
+                 if i.filename.lower().endswith(('.png', '.jpg', '.jpeg', '.webp'))]
+        for info in sorted(pages, key=lambda i: i.file_size, reverse=True):
+            if excess <= 0:
+                break
+            img = Image.open(io.BytesIO(zf.read(info)))
+            fmt, icc = img.format, img.info.get('icc_profile')
+            if img.mode not in ('L', 'RGB'):
+                img = img.convert('RGB')
+            scale = max(0.6, (max(info.file_size - excess, 0) / info.file_size) ** 0.5 * 0.97)
+            new_size = (round(img.width * scale), round(img.height * scale))
+            out = io.BytesIO()
+            opts = {'compress_level': 9} if fmt == 'PNG' else {'quality': 95}
+            if icc:
+                opts['icc_profile'] = icc
+            img.resize(new_size, Image.LANCZOS).save(out, fmt, **opts)
+            data = out.getvalue()
+            if len(data) < info.file_size:
+                smaller[info.filename] = data
+                excess -= info.compress_size - len(data)
+                print(f"  {os.path.basename(info.filename)}: {img.width}x{img.height} -> "
+                      f"{new_size[0]}x{new_size[1]}, {info.file_size/1e6:.1f} -> {len(data)/1e6:.1f} MB")
+        copy_path = os.path.join(tempfile.mkdtemp(), os.path.basename(zip_path))
+        with zipfile.ZipFile(copy_path, 'w', zipfile.ZIP_DEFLATED) as out_zip:
+            for info in zf.infolist():
+                out_zip.writestr(info.filename, smaller.get(info.filename) or zf.read(info))
+    print(f"  Copy is {os.path.getsize(copy_path)/1e6:.1f} MB.")
+    return copy_path
+
 def count_images_in_zip(zip_path):
     """Count how many image files are inside the zip being uploaded."""
     with zipfile.ZipFile(zip_path) as zf:
@@ -347,6 +395,9 @@ if __name__ == "__main__":
         retry_kwargs = dict(max_attempts=10, backoff_seconds=60, flat_backoff=True)
     else:
         retry_kwargs = dict(max_attempts=3, backoff_seconds=20, flat_backoff=False)
+
+    # Before anything is deleted on the site.
+    args.zip_path = shrink_zip(args.zip_path)
 
     session = get_session()
     if authenticate(session, email, password):
