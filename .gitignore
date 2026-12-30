@@ -21,3 +21,5 @@ mangataro_uploader_v1.py
 Instructions.txt
 series_map.json
 Notes.txt
+# local backups (may contain credentials)
+*.bak_*
